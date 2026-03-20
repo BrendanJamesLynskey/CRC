@@ -83,6 +83,30 @@ At the receiver:
 2. If the remainder is zero, no errors are detected
 3. A non-zero remainder indicates corruption
 
+### Common implementation pitfall: bit-order and byte-order reversal
+
+A frequent source of errors in CRC implementations is confusion over the bit-order and byte-order of the CRC value. As Ross Williams observed in *A Painless Guide to CRC Error Detection Algorithms*, "about half the CRC implementations one runs into are reflected and the other half not." The CRC RevEng catalogue explicitly defines `RefIn` and `RefOut` parameters for every catalogued algorithm precisely because these are so commonly confused.
+
+Typical mistakes include:
+
+- Using the "forward" polynomial value (e.g., `0x04C11DB7`) with a right-shifting (reflected) algorithm, or the reversed polynomial (`0xEDB88320`) with a left-shifting algorithm
+- Byte-swapping a multi-byte CRC value before transmission
+- Reflecting the input data but not the output, or vice versa
+
+**Why these mistakes often go undetected:** If both the transmitter and receiver consistently apply the same incorrect convention, the system appears to work correctly — valid messages produce matching CRCs, and corrupted messages produce mismatches. The error is invisible to end-to-end testing between two endpoints running the same code.
+
+**Consequences for error detection:** Perhaps surprisingly, the impact on error detection depends on the nature of the mistake:
+
+- **Byte-swapping or bit-reversing the CRC value** after correct computation is a bijective (one-to-one) transformation. Every distinct CRC maps to a unique swapped value, so the ability to distinguish corrupted from uncorrupted messages is fully preserved. All error classes — burst errors, random bit errors, odd-weight errors — are detected with the same probability.
+
+- **Using the reciprocal polynomial** (i.e., reflecting the polynomial and processing data in the opposite bit order) preserves the Hamming distance properties of the code. A polynomial and its reciprocal generate codes where the undetectable error patterns are bit-reversals of each other — the number and weight distribution of undetectable errors is identical. Burst error detection is also preserved, since bit-reversal does not change burst length.
+
+- **Inconsistently mixing reflection settings** — for example, reflecting the data bits but not the polynomial, or vice versa — can degrade detection. The polynomial's algebraic properties (Hamming distance, factor structure) were chosen assuming a consistent bit ordering between data and polynomial. Violating this can spread burst errors across non-contiguous bit positions, potentially exceeding the polynomial's detection capability.
+
+**The real cost is interoperability.** A CRC implementation that uses the "wrong" reflection or byte order will fail to validate messages from any conforming implementation of the same standard. This makes the system fragile: it works in isolation but breaks when interfacing with third-party hardware, protocol stacks, or diagnostic tools. The Modbus RTU protocol provides a well-known example — it transmits the CRC low byte first (little-endian), opposite to all other Modbus data fields (big-endian), a source of persistent developer confusion.
+
+**A subtle secondary issue:** The common receiver-side optimisation of dividing the entire received message (data + CRC) by G(x) and checking for a zero remainder relies on the CRC bits arriving in the correct order relative to the polynomial. If the CRC value has been byte-swapped, this "check for zero" method yields a non-zero (but constant) remainder for valid messages. The receiver must then compare against that constant rather than against zero, or compare CRC values directly.
+
 ### Bit-serial vs parallel computation
 
 The simplest CRC implementation uses a Linear Feedback Shift Register (LFSR) that processes one bit per clock cycle. The LFSR taps correspond to the non-zero coefficients of the generator polynomial. For related LFSR implementations, see [LFSR](https://github.com/BrendanJamesLynskey/LFSR).
@@ -181,5 +205,7 @@ Target: Xilinx Artix-7 (xc7a35tcpg236-1) | Tool: Vivado 2025.2 | CRC-32 (polynom
 - IEEE Std 802.3 — Ethernet CRC-32 specification.
 - P. Koopman and T. Chakravarty, "Cyclic Redundancy Code (CRC) Polynomial Selection for Embedded Networks," *Proceedings of the International Conference on Dependable Systems and Networks (DSN)*, 2004.
 - [A Painless Guide to CRC Error Detection Algorithms](http://www.ross.net/crc/download/crc_v3.txt) — Ross Williams, 1993.
+- [CRC RevEng Catalogue](https://reveng.sourceforge.io/crc-catalogue/) — comprehensive catalogue of CRC algorithm parameterisations, including RefIn/RefOut settings.
+- [Understanding CRC](https://www.sunshine2k.de/articles/coding/crc/understanding_crc.html) — detailed treatment of reflected vs. unreflected implementations and reciprocal polynomial equivalence.
 - [Galois Fields](https://github.com/BrendanJamesLynskey/Galois_Fields) — companion repository on GF(2) arithmetic and hardware.
 - [LFSR](https://github.com/BrendanJamesLynskey/LFSR) — companion repository on Linear Feedback Shift Registers.
