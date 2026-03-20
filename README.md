@@ -1,0 +1,171 @@
+# CRC — Cyclic Redundancy Checks
+
+Synthesisable SystemVerilog implementations of CRC (Cyclic Redundancy Check) generators, supporting multiple standard polynomials and both serial and parallel computation architectures. Includes self-checking testbenches verified against known test vectors.
+
+**Author**: Brendan Lynskey 2025
+
+**Simulator**: Icarus Verilog (`iverilog -g2012`)
+
+---
+
+## Overview
+
+This repository provides three CRC computation architectures, all parameterised to support arbitrary polynomial widths and values:
+
+- **Bit-serial LFSR** — processes one bit per clock cycle using a linear feedback shift register
+- **Byte-parallel lookup table** — processes 8 bits per clock using a precomputed 256-entry ROM
+- **Byte-parallel XOR tree** — processes 8 bits per clock using combinational logic derived by unrolling the serial algorithm
+
+A shared package (`crc_pkg`) defines standard polynomials, initial values, and known check values for CRC-8, CRC-16-CCITT, and CRC-32 (Ethernet).
+
+## Background Theory
+
+### What is a CRC and why it is used
+
+A Cyclic Redundancy Check is an error-detecting code based on polynomial division. The sender computes a short fixed-length checksum (the CRC remainder) from the data payload and appends it to the message. The receiver performs the same division; if the remainder is non-zero, the data has been corrupted in transit.
+
+CRCs are ubiquitous in digital systems because they offer strong detection of burst errors with minimal overhead. Common applications include:
+
+- **Communications** — Ethernet frames, HDLC, CAN bus
+- **Storage** — ZIP, gzip, PNG, SATA
+- **Interconnects** — USB, PCIe, SATA, NVMe
+- **Networking protocols** — TCP/IP (header checksums), iSCSI (CRC-32C)
+
+### History
+
+W. Wesley Peterson introduced CRCs in his 1961 paper *"Cyclic Codes for Error Detection"* published in the Proceedings of the IRE. The mathematical framework built on earlier work in algebraic coding theory and cyclic codes. CRC-32 was subsequently adopted for Ethernet (IEEE 802.3) in the early 1980s and has since become one of the most widely deployed error-detection mechanisms in computing. More recent standards such as iSCSI adopted the CRC-32C (Castagnoli) polynomial for its superior error-detection properties at certain data lengths.
+
+### Mathematical basis
+
+CRC computation is polynomial division over GF(2), the Galois field with two elements {0, 1}. In GF(2), addition and subtraction are both the XOR operation, and there is no carry propagation — this is what makes CRC hardware so efficient.
+
+A data message is treated as the coefficients of a polynomial M(x). The CRC is computed as:
+
+```
+CRC = (M(x) * x^n) mod G(x)
+```
+
+where G(x) is the generator polynomial of degree n. The multiplication by x^n shifts the message left by n bits (appending n zeros), and the modulo operation produces the n-bit remainder.
+
+For a deeper treatment of Galois field arithmetic and its hardware implementations, see the companion repository: [Galois Fields](https://github.com/BrendanJamesLynskey/Galois_Fields).
+
+### The generator polynomial
+
+The choice of generator polynomial determines the error-detection capability of the CRC. A good polynomial maximises the minimum Hamming distance for the expected data lengths, meaning it can detect:
+
+- All single-bit errors
+- All double-bit errors (if the polynomial has at least three terms)
+- All odd numbers of bit errors (if the polynomial is divisible by (x + 1))
+- All burst errors shorter than the CRC width
+
+Standard polynomials implemented in this repository:
+
+| Name | Polynomial | Hex (normal form) | Width |
+|------|-----------|-------------------|-------|
+| CRC-8 | x^8 + x^2 + x + 1 | `0x07` | 8 bits |
+| CRC-16-CCITT | x^16 + x^12 + x^5 + 1 | `0x1021` | 16 bits |
+| CRC-32 (Ethernet) | x^32 + x^26 + x^23 + ... + x + 1 | `0x04C11DB7` | 32 bits |
+| CRC-32C (Castagnoli) | x^32 + x^28 + x^27 + ... + 1 | `0x1EDC6F41` | 32 bits |
+
+The hex representation uses "normal form" (MSB-first), where the leading x^n term is implicit and not included in the value.
+
+### How CRC detection works
+
+At the transmitter:
+
+1. Append n zero bits to the message (multiply by x^n)
+2. Divide by the generator polynomial G(x) using XOR-based long division
+3. The remainder is the CRC — append it to the original message
+
+At the receiver:
+
+1. Divide the received message (data + CRC) by G(x)
+2. If the remainder is zero, no errors are detected
+3. A non-zero remainder indicates corruption
+
+### Bit-serial vs parallel computation
+
+The simplest CRC implementation uses a Linear Feedback Shift Register (LFSR) that processes one bit per clock cycle. The LFSR taps correspond to the non-zero coefficients of the generator polynomial. For related LFSR implementations, see [LFSR](https://github.com/BrendanJamesLynskey/LFSR).
+
+For high-throughput applications, the serial algorithm can be unrolled to process multiple bits per clock:
+
+- **Lookup table (ROM)**: Precompute the CRC contribution of every possible input byte. Each clock cycle, index the table with the XOR of the input byte and the CRC register MSByte, then combine with the shifted CRC register. This trades memory (256 entries x CRC width) for throughput.
+
+- **XOR tree (combinational)**: Algebraically unroll the LFSR equations N times to derive a set of XOR equations that compute the next CRC state from the current state and N input bits in a single clock cycle. No memory is required, but the combinational depth grows with the data width.
+
+Both parallel approaches produce identical results to the serial implementation — they are mathematically equivalent transformations.
+
+## Implementations
+
+| File | Description | Throughput | Resources |
+|------|-------------|------------|-----------|
+| `crc_serial.sv` | Bit-serial LFSR-based CRC | 1 bit/cycle | Minimal — WIDTH flip-flops + XOR gates |
+| `crc_parallel_table.sv` | Byte-parallel with lookup table ROM | 8 bits/cycle | 256-entry ROM + shift/XOR logic |
+| `crc_parallel_xor.sv` | Byte-parallel with combinational XOR tree | 8 bits/cycle | XOR gate network, no memory |
+| `crc_reference.sv` | Golden reference model (bit-serial) | 1 bit/cycle | Minimal — for testbench verification |
+| `crc_pkg.sv` | Package with standard polynomials and check values | — | — |
+
+All RTL modules are parameterised by polynomial width, polynomial value, initial CRC value, final XOR mask, and reflection mode. The `REFLECT` parameter enables the reflected (LSB-first) algorithm used by CRC-32/Ethernet, while `FINAL_XOR` applies a post-computation XOR mask to the output. The parallel modules also accept a configurable data width.
+
+## Testbenches
+
+| File | Tests |
+|------|-------|
+| `tb_crc_serial.sv` | CRC-32, CRC-16, and CRC-8 of "123456789" against known check values; reset functionality |
+| `tb_crc_parallel_table.sv` | CRC-32 of "123456789"; cross-check against serial reference; reset; single-byte patterns |
+| `tb_crc_parallel_xor.sv` | CRC-32 of "123456789"; cross-check against both serial and table implementations; reset; recompute after reset |
+
+All testbenches use the standard test vector: the ASCII string "123456789" (bytes `0x31` through `0x39`), which has the well-known CRC-32 value `0xCBF43926`.
+
+## How to Run
+
+All simulations use Icarus Verilog with SystemVerilog support (`-g2012`).
+
+### Using the Makefile
+
+```bash
+cd sim
+
+# Run all testbenches
+make all
+
+# Run individual testbenches
+make serial
+make parallel_table
+make parallel_xor
+
+# Clean build artifacts
+make clean
+```
+
+### Using the run script
+
+```bash
+cd sim
+./run.sh
+```
+
+### Manual compilation
+
+```bash
+# Serial CRC
+iverilog -g2012 -Wall -o tb_serial.vvp rtl/crc_pkg.sv rtl/crc_serial.sv tb/tb_crc_serial.sv
+vvp tb_serial.vvp
+
+# Parallel table CRC
+iverilog -g2012 -Wall -o tb_parallel_table.vvp rtl/crc_pkg.sv rtl/crc_serial.sv rtl/crc_parallel_table.sv tb/tb_crc_parallel_table.sv
+vvp tb_parallel_table.vvp
+
+# Parallel XOR CRC
+iverilog -g2012 -Wall -o tb_parallel_xor.vvp rtl/crc_pkg.sv rtl/crc_serial.sv rtl/crc_parallel_table.sv rtl/crc_parallel_xor.sv tb/tb_crc_parallel_xor.sv
+vvp tb_parallel_xor.vvp
+```
+
+## References
+
+- W. W. Peterson, "Cyclic Codes for Error Detection," *Proceedings of the IRE*, vol. 49, no. 1, pp. 228-235, January 1961.
+- IEEE Std 802.3 — Ethernet CRC-32 specification.
+- P. Koopman and T. Chakravarty, "Cyclic Redundancy Code (CRC) Polynomial Selection for Embedded Networks," *Proceedings of the International Conference on Dependable Systems and Networks (DSN)*, 2004.
+- [A Painless Guide to CRC Error Detection Algorithms](http://www.ross.net/crc/download/crc_v3.txt) — Ross Williams, 1993.
+- [Galois Fields](https://github.com/BrendanJamesLynskey/Galois_Fields) — companion repository on GF(2) arithmetic and hardware.
+- [LFSR](https://github.com/BrendanJamesLynskey/LFSR) — companion repository on Linear Feedback Shift Registers.
