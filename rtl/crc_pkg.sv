@@ -1,5 +1,4 @@
 // Brendan Lynskey 2025
-`default_nettype none
 
 package crc_pkg;
     // Standard CRC polynomials (normal representation, MSB is implicit x^n term)

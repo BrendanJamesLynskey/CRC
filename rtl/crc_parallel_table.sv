@@ -1,5 +1,4 @@
 // Brendan Lynskey 2025
-`default_nettype none
 
 module crc_parallel_table #(
     parameter CRC_WIDTH  = 32,

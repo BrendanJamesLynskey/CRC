@@ -1,5 +1,4 @@
 // Brendan Lynskey 2025
-`default_nettype none
 
 // Golden reference model for CRC computation.
 // Simple bit-by-bit calculation, not optimised for synthesis.
